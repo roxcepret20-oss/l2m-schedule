@@ -10,13 +10,46 @@ import IncomeImportModal from "./IncomeImportModal";
 export const taxLabel = (item) =>
   item.taxes.length === 0 ? "No tax" : item.taxes.map((t) => `${t.name} ${t.percent}%`).join(" + ");
 
-// Income sources of an attendance. Without `editor` it is a read-only view (member portal).
+// What differs between the Income and Expense tabs.
+const KINDS = {
+  income: {
+    heading: "Income sources",
+    totalLabel: "Total diamonds (after tax)",
+    addLabel: "+ Add income",
+    emptyText: "No income recorded yet.",
+    editorHint: " Copy the total into a Salary tab with “Copy from Income”.",
+    addTitle: "Add income",
+    editTitle: "Edit income",
+    deleteTitle: "Delete this income?",
+    totalName: "income total",
+    placeholder: "e.g. Castle Dion",
+    taxesPreChecked: true,
+    canImport: true,
+  },
+  expense: {
+    heading: "Expenses",
+    totalLabel: "Total expenses (after tax)",
+    addLabel: "+ Add expense",
+    emptyText: "No expenses recorded yet.",
+    editorHint: " “Copy Net Income” in a Salary tab subtracts this total from the income.",
+    addTitle: "Add expense",
+    editTitle: "Edit expense",
+    deleteTitle: "Delete this expense?",
+    totalName: "expense total",
+    placeholder: "e.g. Buff scrolls",
+    taxesPreChecked: false,
+    canImport: false,
+  },
+};
+
+// Income sources or expenses of an attendance. Without `editor` it is a read-only view (member portal).
 // editor = { taxes, onCreate(body), onUpdate(id, body), onDelete(id) }; each handler returns a promise and throws on failure.
-export default function IncomeView({ income, editor }) {
+export default function IncomeView({ kind = "income", data, editor }) {
+  const text = KINDS[kind];
   const [modal, setModal] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const items = income?.items ?? [];
+  const items = data?.items ?? [];
 
   async function remove(item) {
     setBusy(true);
@@ -36,25 +69,27 @@ export default function IncomeView({ income, editor }) {
     <>
       <div className={ui.card}>
         <div className={ui.stats} style={{ margin: 0 }}>
-          <div className={ui.stat}><span>Total diamonds (after tax)</span><b>{formatDiamonds(income?.total_after_tax ?? 0)} 💎</b></div>
-          <div className={ui.stat}><span>Original amount</span><b>{formatDiamonds(income?.total_amount ?? 0)}</b></div>
-          <div className={ui.stat}><span>Total tax</span><b>{formatDiamonds((income?.total_amount ?? 0) - (income?.total_after_tax ?? 0))}</b></div>
+          <div className={ui.stat}><span>{text.totalLabel}</span><b>{formatDiamonds(data?.total_after_tax ?? 0)} 💎</b></div>
+          <div className={ui.stat}><span>Original amount</span><b>{formatDiamonds(data?.total_amount ?? 0)}</b></div>
+          <div className={ui.stat}><span>Total tax</span><b>{formatDiamonds((data?.total_amount ?? 0) - (data?.total_after_tax ?? 0))}</b></div>
         </div>
       </div>
 
       <div className={ui.card}>
         <div className={styles.head}>
-          <h2 className={ui.sectionTitle} style={{ margin: 0 }}>Income sources</h2>
+          <h2 className={ui.sectionTitle} style={{ margin: 0 }}>{text.heading}</h2>
           {editor && (
             <div className={styles.headActions}>
-              <button className={`${ui.btnGhost} ${ui.btnSm}`} onClick={() => setModal({ type: "import" })}>📷 Import from screenshot</button>
-              <button className={`${ui.btnPrimary} ${ui.btnSm}`} onClick={() => setModal({ type: "form", item: null })}>+ Add income</button>
+              {text.canImport && (
+                <button className={`${ui.btnGhost} ${ui.btnSm}`} onClick={() => setModal({ type: "import" })}>📷 Import from screenshot</button>
+              )}
+              <button className={`${ui.btnPrimary} ${ui.btnSm}`} onClick={() => setModal({ type: "form", item: null })}>{text.addLabel}</button>
             </div>
           )}
         </div>
         {error && <p className={ui.errorText}>{error}</p>}
         {items.length === 0 ? (
-          <p className={ui.muted}>No income recorded yet.</p>
+          <p className={ui.muted}>{text.emptyText}</p>
         ) : (
           <div className={ui.tableWrapper}>
             <table className={ui.table}>
@@ -88,9 +123,9 @@ export default function IncomeView({ income, editor }) {
               <tfoot>
                 <tr>
                   <td colSpan={2}>Total</td>
-                  <td className={ui.num}>{formatDiamonds(income.total_amount)}</td>
+                  <td className={ui.num}>{formatDiamonds(data.total_amount)}</td>
                   <td />
-                  <td className={ui.num}>{formatDiamonds(income.total_after_tax)} 💎</td>
+                  <td className={ui.num}>{formatDiamonds(data.total_after_tax)} 💎</td>
                   {editor && <td />}
                 </tr>
               </tfoot>
@@ -99,12 +134,13 @@ export default function IncomeView({ income, editor }) {
         )}
         <p className={ui.hint}>
           After tax applies the chosen taxes one after another to the original amount.
-          {editor && " Copy the total into a Salary tab with “Copy from Income”."}
+          {editor && text.editorHint}
         </p>
       </div>
 
       {editor && modal?.type === "form" && (
-        <IncomeFormModal
+        <ItemFormModal
+          kind={kind}
           item={modal.item}
           taxes={editor.taxes}
           onClose={() => setModal(null)}
@@ -120,8 +156,8 @@ export default function IncomeView({ income, editor }) {
       )}
       {editor && modal?.type === "delete" && (
         <ConfirmModal
-          title="Delete this income?"
-          message={`"${modal.item.name}" is removed from the income total. Salaries already saved are not changed.`}
+          title={text.deleteTitle}
+          message={`"${modal.item.name}" is removed from the ${text.totalName}. Salaries already saved are not changed.`}
           confirmLabel="Delete"
           danger
           busy={busy}
@@ -133,11 +169,14 @@ export default function IncomeView({ income, editor }) {
   );
 }
 
-function IncomeFormModal({ item, taxes, onClose, onSubmit }) {
+function ItemFormModal({ kind, item, taxes, onClose, onSubmit }) {
+  const text = KINDS[kind];
+  const formId = `${kind}-form`;
   const [name, setName] = useState(item?.name ?? "");
   const [amount, setAmount] = useState(item ? String(item.amount) : "");
   // null = keep the item's saved taxes untouched (edit mode); an array = the admin changed the selection.
-  const [taxIds, setTaxIds] = useState(item ? null : taxes.map((t) => t.id));
+  // A new income starts with every tax ticked, a new expense with none.
+  const [taxIds, setTaxIds] = useState(item ? null : text.taxesPreChecked ? taxes.map((t) => t.id) : []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -169,25 +208,25 @@ function IncomeFormModal({ item, taxes, onClose, onSubmit }) {
 
   return (
     <Modal
-      title={item ? "Edit income" : "Add income"}
+      title={item ? text.editTitle : text.addTitle}
       onClose={saving ? () => {} : onClose}
       footer={
         <>
           <button type="button" className={ui.btnGhost} onClick={onClose} disabled={saving}>Cancel</button>
-          <button type="submit" form="income-form" className={ui.btnPrimary} disabled={saving || !name.trim() || !amountValid}>
+          <button type="submit" form={formId} className={ui.btnPrimary} disabled={saving || !name.trim() || !amountValid}>
             {saving ? "Saving…" : item ? "Save" : "Add"}
           </button>
         </>
       }
     >
-      <form id="income-form" onSubmit={handleSubmit}>
+      <form id={formId} onSubmit={handleSubmit}>
         <div className={ui.field}>
-          <label className={ui.label} htmlFor="income-name">Name</label>
-          <input id="income-name" className={ui.input} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="e.g. Castle Dion" autoFocus required />
+          <label className={ui.label} htmlFor={`${kind}-name`}>Name</label>
+          <input id={`${kind}-name`} className={ui.input} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={text.placeholder} autoFocus required />
         </div>
         <div className={ui.field}>
-          <label className={ui.label} htmlFor="income-amount">Amount (original, before tax)</label>
-          <input id="income-amount" type="number" min="0" step="1" className={ui.input} value={amount} onChange={(e) => setAmount(e.target.value)} required />
+          <label className={ui.label} htmlFor={`${kind}-amount`}>Amount (original, before tax)</label>
+          <input id={`${kind}-amount`} type="number" min="0" step="1" className={ui.input} value={amount} onChange={(e) => setAmount(e.target.value)} required />
         </div>
         <div className={ui.field}>
           <span className={ui.label}>Taxes applied</span>

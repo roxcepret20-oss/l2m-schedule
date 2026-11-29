@@ -24,11 +24,12 @@ import styles from "./attendance-detail.module.css";
 const SUMMARY_TAB = 7;
 const LOGS_TAB = "logs";
 const INCOME_TAB = "income";
+const EXPENSE_TAB = "expense";
 const CHECK_SS_TAB = "check-ss";
 const OUTDATED_API_MESSAGE =
-  "The API server is running old code (it does not return handicap/salaries/income/PVP). Restart the API server, then refresh this page.";
+  "The API server is running old code (it does not return handicap/salaries/income/expenses/PVP). Restart the API server, then refresh this page.";
 
-const withIncomeTotals = (items) => ({
+const withMoneyTotals = (items) => ({
   items,
   total_amount: items.reduce((sum, i) => sum + i.amount, 0),
   total_after_tax: items.reduce((sum, i) => sum + i.after_tax, 0),
@@ -76,7 +77,7 @@ export default function AttendanceDetailPage() {
       setLoadError("");
       try {
         const data = await apiFetch(`/api/attendances/${attendanceId}`);
-        if (typeof data.handicap !== "number" || !Array.isArray(data.salaries) || !data.income || !data.days.every((d) => d.pvp)) throw new Error(OUTDATED_API_MESSAGE);
+        if (typeof data.handicap !== "number" || !Array.isArray(data.salaries) || !data.income || !data.expenses || !data.days.every((d) => d.pvp)) throw new Error(OUTDATED_API_MESSAGE);
         setSheet(data);
       } catch (err) {
         setLoadError(err.message);
@@ -91,7 +92,7 @@ export default function AttendanceDetailPage() {
     load();
   }, [load]);
 
-  // Taxes offered when adding income (Settings → Tax); the form shows an empty list if this fails.
+  // Taxes offered when adding income or expenses (Settings → Tax); the form shows an empty list if this fails.
   const [taxes, setTaxes] = useState([]);
   useEffect(() => {
     apiFetch("/api/loan-taxes").then((list) => setTaxes([...list].sort((a, b) => a.id - b.id))).catch(() => {});
@@ -495,20 +496,25 @@ export default function AttendanceDetailPage() {
     }
   }
 
-  const incomeEditor = {
-    taxes,
-    onCreate: async (body) => {
-      const created = await apiFetch(`/api/attendances/${attendanceId}/income`, { method: "POST", body });
-      setSheet((prev) => prev && { ...prev, income: withIncomeTotals([...prev.income.items, created]) });
-    },
-    onUpdate: async (itemId, body) => {
-      const saved = await apiFetch(`/api/attendances/${attendanceId}/income/${itemId}`, { method: "PUT", body });
-      setSheet((prev) => prev && { ...prev, income: withIncomeTotals(prev.income.items.map((i) => (i.id === itemId ? saved : i))) });
-    },
-    onDelete: async (itemId) => {
-      await apiFetch(`/api/attendances/${attendanceId}/income/${itemId}`, { method: "DELETE" });
-      setSheet((prev) => prev && { ...prev, income: withIncomeTotals(prev.income.items.filter((i) => i.id !== itemId)) });
-    },
+  // `field` is "income" or "expenses": both the API path segment and the key in the sheet.
+  const moneyEditor = (field) => {
+    const url = `/api/attendances/${attendanceId}/${field}`;
+    const setItems = (change) => setSheet((prev) => prev && { ...prev, [field]: withMoneyTotals(change(prev[field].items)) });
+    return {
+      taxes,
+      onCreate: async (body) => {
+        const created = await apiFetch(url, { method: "POST", body });
+        setItems((items) => [...items, created]);
+      },
+      onUpdate: async (itemId, body) => {
+        const saved = await apiFetch(`${url}/${itemId}`, { method: "PUT", body });
+        setItems((items) => items.map((i) => (i.id === itemId ? saved : i)));
+      },
+      onDelete: async (itemId) => {
+        await apiFetch(`${url}/${itemId}`, { method: "DELETE" });
+        setItems((items) => items.filter((i) => i.id !== itemId));
+      },
+    };
   };
 
   /* ───────────── render ───────────── */
@@ -593,6 +599,9 @@ export default function AttendanceDetailPage() {
         <button role="tab" aria-selected={tab === INCOME_TAB} className={`${ui.tab} ${tab === INCOME_TAB ? ui.tabActive : ""}`} onClick={() => setTab(INCOME_TAB)}>
           💰 Income
         </button>
+        <button role="tab" aria-selected={tab === EXPENSE_TAB} className={`${ui.tab} ${tab === EXPENSE_TAB ? ui.tabActive : ""}`} onClick={() => setTab(EXPENSE_TAB)}>
+          💸 Expense
+        </button>
         <button role="tab" aria-selected={tab === CHECK_SS_TAB} className={`${ui.tab} ${tab === CHECK_SS_TAB ? ui.tabActive : ""}`} onClick={() => setTab(CHECK_SS_TAB)}>
           📷 Check SS
         </button>
@@ -623,7 +632,9 @@ export default function AttendanceDetailPage() {
           onPvp={savePvp}
         />
       ) : tab === INCOME_TAB ? (
-        <IncomeView income={sheet.income} editor={readOnly ? undefined : incomeEditor} />
+        <IncomeView key="income" data={sheet.income} editor={readOnly ? undefined : moneyEditor("income")} />
+      ) : tab === EXPENSE_TAB ? (
+        <IncomeView key="expense" kind="expense" data={sheet.expenses} editor={readOnly ? undefined : moneyEditor("expenses")} />
       ) : tab === SUMMARY_TAB ? (
         <SummaryView sheet={sheet} standings={standings} fullScore={fullScore} targetScore={targetScore} onEditHandicap={readOnly ? null : () => setModal({ type: "rename" })} />
       ) : activeSalary ? (
@@ -634,6 +645,7 @@ export default function AttendanceDetailPage() {
           standings={standings}
           readOnly={readOnly}
           incomeTotal={sheet.income.total_after_tax}
+          expenseTotal={sheet.expenses.total_after_tax}
           onSave={saveSalary}
           onDelete={() => setModal({ type: "deleteSalary", salary: activeSalary })}
         />
@@ -1057,7 +1069,7 @@ function SummaryView({ sheet, standings, fullScore, targetScore, onEditHandicap 
 
 /* ───────────── Modals ───────────── */
 
-function SalaryView({ salary, sheet, standings, readOnly, incomeTotal, onSave, onDelete }) {
+function SalaryView({ salary, sheet, standings, readOnly, incomeTotal, expenseTotal, onSave, onDelete }) {
   const [name, setName] = useState(salary.name);
   const [total, setTotal] = useState(String(salary.total_diamonds));
   const [state, setState] = useState("");
@@ -1101,9 +1113,12 @@ function SalaryView({ salary, sheet, standings, readOnly, incomeTotal, onSave, o
     if (typedTotal !== salary.total_diamonds) commit({ total_diamonds: typedTotal }, () => setTotal(String(salary.total_diamonds)));
   }
 
-  function copyIncomeTotal() {
-    setTotal(String(incomeTotal));
-    if (incomeTotal !== salary.total_diamonds) commit({ total_diamonds: incomeTotal }, () => setTotal(String(salary.total_diamonds)));
+  // A salary total cannot be negative, so expenses above the income give 0.
+  const netIncomeTotal = Math.max(0, incomeTotal - expenseTotal);
+
+  function copyTotal(value) {
+    setTotal(String(value));
+    if (value !== salary.total_diamonds) commit({ total_diamonds: value }, () => setTotal(String(salary.total_diamonds)));
   }
 
   function commitName() {
@@ -1135,10 +1150,25 @@ function SalaryView({ salary, sheet, standings, readOnly, incomeTotal, onSave, o
               type="button"
               className={`${ui.btnGhost} ${ui.btnSm}`}
               style={{ alignSelf: "flex-end", marginBottom: 6 }}
-              onClick={copyIncomeTotal}
+              onClick={() => copyTotal(incomeTotal)}
               title="Set the total to the after-tax total of the Income tab"
             >
               ⇩ Copy from Income ({formatDiamonds(incomeTotal)} 💎)
+            </button>
+          )}
+          {!readOnly && (
+            <button
+              type="button"
+              className={`${ui.btnGhost} ${ui.btnSm}`}
+              style={{ alignSelf: "flex-end", marginBottom: 6 }}
+              onClick={() => copyTotal(netIncomeTotal)}
+              title={
+                expenseTotal > incomeTotal
+                  ? "Expenses are higher than the income, so the net income is 0"
+                  : "Set the total to income minus expenses (both after tax)"
+              }
+            >
+              ⇩ Copy Net Income ({formatDiamonds(netIncomeTotal)} 💎)
             </button>
           )}
           <span className={ui.muted}>{state === "saving" ? "Saving…" : state === "saved" ? "Saved." : ""}</span>
