@@ -131,6 +131,99 @@ export function SavingFormModal({ saving: record, clan, members, taxes, onClose,
   );
 }
 
+// Diamonds taken out of the clan savings (not for an item). No member: the note says what it was for.
+// The full amount leaves the balance; ticked taxes (unticked by default) only lower what was received.
+export function WithdrawalFormModal({ withdrawal: record, clan, taxes, balance, onClose, onSaved }) {
+  const [date, setDate] = useState(record?.withdrawal_date ?? todayIso());
+  const [amount, setAmount] = useState(record ? String(record.amount) : "");
+  const [note, setNote] = useState(record?.note ?? "");
+  // null = keep the withdrawal's saved taxes untouched (edit mode); an array = the admin changed the selection.
+  const [taxIds, setTaxIds] = useState(record ? null : []);
+
+  // When editing, this withdrawal's own amount is already deducted from the balance.
+  const available = record ? balance + record.amount : balance;
+  const amountNumber = Number(amount);
+  const amountValid = isPositiveInt(amount);
+  const tooMuch = amountValid && amountNumber > available;
+  const valid = date && amountValid && !tooMuch && note.trim();
+
+  const savedIds = record ? record.taxes.map((t) => t.tax_id) : [];
+  const isChecked = (tax) => (taxIds ? taxIds.includes(tax.id) : savedIds.includes(tax.id));
+  function toggleTax(tax) {
+    const current = taxIds ?? taxes.filter((t) => savedIds.includes(t.id)).map((t) => t.id);
+    setTaxIds(current.includes(tax.id) ? current.filter((id) => id !== tax.id) : [...current, tax.id]);
+  }
+  const previewTaxes = taxIds ? taxes.filter((t) => taxIds.includes(t.id)) : record?.taxes ?? [];
+  const chain = amountValid ? applyTaxChain(amountNumber, previewTaxes) : null;
+
+  const { saving, error, submit } = useSubmit(async () => {
+    const body = { withdrawal_date: date, amount: amountNumber, note: note.trim() };
+    if (taxIds) body.tax_ids = taxIds;
+    if (record) await apiFetch(`/api/clan-savings/withdrawals/${record.id}`, { method: "PUT", body });
+    else await apiFetch("/api/clan-savings/withdrawals", { method: "POST", body: { ...body, clan_id: clan.id } });
+    onSaved();
+  });
+
+  return (
+    <Modal
+      title={record ? "Edit withdrawal" : `Withdraw diamonds – ${clan.name}`}
+      onClose={saving ? () => {} : onClose}
+      footer={
+        <>
+          <button type="button" className={ui.btnGhost} onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="submit" form="withdrawal-form" className={ui.btnPrimary} disabled={saving || !valid}>{saving ? "Saving…" : record ? "Save" : "Withdraw"}</button>
+        </>
+      }
+    >
+      <form id="withdrawal-form" onSubmit={submit}>
+        <p className={ui.hint} style={{ marginTop: 0 }}>Available in clan savings: <b>{formatDiamonds(available)} 💎</b></p>
+        <div className={ui.formRow}>
+          <div className={ui.field}>
+            <label className={ui.label} htmlFor="withdrawal-date">Withdrawal date</label>
+            <input id="withdrawal-date" type="date" className={ui.input} value={date} onChange={(e) => setDate(e.target.value)} required />
+          </div>
+          <div className={ui.field}>
+            <label className={ui.label} htmlFor="withdrawal-amount">Amount withdrawn (diamonds)</label>
+            <input id="withdrawal-amount" type="number" min="1" step="1" className={ui.input} value={amount} onChange={(e) => setAmount(e.target.value)} required autoFocus={!record} />
+            {tooMuch && <p className={ui.errorText}>More than the available savings.</p>}
+          </div>
+        </div>
+        <div className={ui.field}>
+          <label className={ui.label} htmlFor="withdrawal-note">What was it for?</label>
+          <input id="withdrawal-note" className={ui.input} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="e.g. Clan buff, castle siege registration" required />
+        </div>
+        <div className={ui.field}>
+          <span className={ui.label}>Taxes (optional – tick the ones that apply)</span>
+          {taxes.length === 0 ? (
+            <p className={ui.muted}>No taxes configured. Add them in Settings → Tax Settings.</p>
+          ) : (
+            taxes.map((tax) => (
+              <label key={tax.id} className={styles.checkRow}>
+                <input type="checkbox" checked={isChecked(tax)} onChange={() => toggleTax(tax)} />
+                {tax.name} tax ({tax.percent}%)
+              </label>
+            ))
+          )}
+        </div>
+        <div className={styles.preview}>
+          {chain ? (
+            <>
+              <div className={styles.taxRow}><b>Taken from clan savings</b><b>{formatDiamonds(amountNumber)}</b></div>
+              {chain.steps.map((step, i) => (
+                <div key={i} className={styles.taxRow}><span>− {step.name} {step.percent}%</span><span>−{formatDiamonds(step.amount)} → {formatDiamonds(step.after)}</span></div>
+              ))}
+              {chain.steps.length > 0 && <div className={styles.taxRow}><span>Received after tax</span><b>{formatDiamonds(chain.net)}</b></div>}
+            </>
+          ) : (
+            <span className={ui.muted}>Enter an amount to see what leaves the clan savings.</span>
+          )}
+        </div>
+        {error && <p className={ui.errorText}>{error}</p>}
+      </form>
+    </Modal>
+  );
+}
+
 // Withdraw savings to buy an item (item = null) or edit one. A new item can be assigned to a member right away.
 export function ItemFormModal({ item, clan, members, balance, onClose, onSaved }) {
   const [name, setName] = useState(item?.name ?? "");

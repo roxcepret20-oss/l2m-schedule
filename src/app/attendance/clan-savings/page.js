@@ -4,10 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/attendanceApi";
 import { formatDiamonds } from "@/lib/money";
 import { formatShortDate } from "@/lib/weeks";
+import { useAdminProfile } from "@/lib/adminProfile";
 import { ConfirmModal } from "../components/Modal";
 import ui from "../components/attendance-ui.module.css";
 import styles from "./clan-savings.module.css";
-import { AssignModal, HistoryModal, ItemActionModal, ItemFormModal, SavingFormModal } from "./ClanSavingsModals";
+import { AssignModal, HistoryModal, ItemActionModal, ItemFormModal, SavingFormModal, WithdrawalFormModal } from "./ClanSavingsModals";
 
 const CLAN_KEY = "clan_savings_clan";
 const ITEM_FILTERS = [
@@ -16,6 +17,26 @@ const ITEM_FILTERS = [
   { value: "assigned", label: "Assigned" },
   { value: "sold", label: "Sold" },
 ];
+const MOVEMENT_FILTERS = [
+  { value: "", label: "All movements" },
+  { value: "credit", label: "Credit (deposits)" },
+  { value: "debit", label: "Debit (withdrawals)" },
+];
+
+// Statement of deposits (credit, after tax) and diamond withdrawals (debit) with a running balance,
+// oldest first for the running balance and returned newest first. Item purchases are not part of it.
+function buildStatement(savings, withdrawals) {
+  const rows = [
+    ...savings.map((s) => ({ key: `s${s.id}`, kind: "credit", date: s.saving_date, at: s.created_at ?? "", id: s.id, record: s, credit: s.after_tax, debit: 0 })),
+    ...withdrawals.map((w) => ({ key: `w${w.id}`, kind: "debit", date: w.withdrawal_date, at: w.created_at ?? "", id: w.id, record: w, credit: 0, debit: w.amount })),
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
+  let balance = 0;
+  rows.forEach((row) => {
+    balance += row.credit - row.debit;
+    row.balance = balance;
+  });
+  return rows.reverse();
+}
 
 export default function ClanSavingsPage() {
   const [clans, setClans] = useState([]);
@@ -24,6 +45,8 @@ export default function ClanSavingsPage() {
   const [clanId, setClanId] = useState("");
   const [tab, setTab] = useState("savings");
   const [savings, setSavings] = useState([]);
+  const [withdrawals, setWithdrawals] = useState([]);
+  const [movement, setMovement] = useState("");
   const [summary, setSummary] = useState({ balance: 0, total_deposited: 0, total_spent: 0 });
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +55,8 @@ export default function ClanSavingsPage() {
   const [search, setSearch] = useState("");
   const [modal, setModal] = useState(null);
   const [busy, setBusy] = useState(false);
+  const profile = useAdminProfile();
+  const isSuperAdmin = profile?.role === "superadmin";
 
   useEffect(() => {
     Promise.all([apiFetch("/api/clans"), apiFetch("/api/members"), apiFetch("/api/loan-taxes")])
@@ -64,6 +89,7 @@ export default function ClanSavingsPage() {
         apiFetch(`/api/clan-savings/items?clan_id=${clanId}`),
       ]);
       setSavings(savingData.savings);
+      setWithdrawals(savingData.withdrawals ?? []);
       setSummary(savingData.summary);
       setItems(itemData);
     } catch (err) {
@@ -90,7 +116,12 @@ export default function ClanSavingsPage() {
   async function runDelete() {
     setBusy(true);
     try {
-      const path = modal.type === "deleteSaving" ? `/api/clan-savings/${modal.saving.id}` : `/api/clan-savings/items/${modal.item.id}`;
+      const path =
+        modal.type === "deleteSaving"
+          ? `/api/clan-savings/${modal.saving.id}`
+          : modal.type === "deleteWithdrawal"
+            ? `/api/clan-savings/withdrawals/${modal.withdrawal.id}`
+            : `/api/clan-savings/items/${modal.item.id}`;
       await apiFetch(path, { method: "DELETE" });
       setModal(null);
       await load();
@@ -103,7 +134,12 @@ export default function ClanSavingsPage() {
   }
 
   const q = search.trim().toLowerCase();
-  const visibleSavings = savings.filter((s) => !q || s.member.ign.toLowerCase().includes(q) || (s.note ?? "").toLowerCase().includes(q));
+  const statement = useMemo(() => buildStatement(savings, withdrawals), [savings, withdrawals]);
+  const visibleStatement = statement.filter(
+    (row) =>
+      (!movement || row.kind === movement) &&
+      (!q || (row.record.member?.ign ?? "").toLowerCase().includes(q) || (row.record.note ?? "").toLowerCase().includes(q))
+  );
   const visibleItems = items.filter(
     (i) =>
       (!itemStatus || i.status === itemStatus) &&
@@ -125,6 +161,11 @@ export default function ClanSavingsPage() {
           {clan && tab === "savings" && (
             <button className={ui.btnPrimary} onClick={() => setModal({ type: "saving", saving: null })}>+ New saving</button>
           )}
+          {clan && tab === "savings" && isSuperAdmin && (
+            <button className={ui.btnGhost} onClick={() => setModal({ type: "withdrawal", withdrawal: null })} disabled={summary.balance <= 0} title={summary.balance <= 0 ? "No savings to withdraw" : undefined}>
+              − Withdraw diamonds
+            </button>
+          )}
           {clan && tab === "items" && (
             <button className={ui.btnPrimary} onClick={() => setModal({ type: "item", item: null })} disabled={summary.balance <= 0} title={summary.balance <= 0 ? "No savings to withdraw" : undefined}>
               − Withdraw for item
@@ -137,6 +178,7 @@ export default function ClanSavingsPage() {
         <div className={ui.stat}><span>Balance available</span><b>{formatDiamonds(summary.balance)} 💎</b></div>
         <div className={ui.stat}><span>Total saved (before tax)</span><b>{formatDiamonds(summary.total_deposited)} 💎</b></div>
         <div className={ui.stat}><span>Taxes paid</span><b>{formatDiamonds(summary.total_tax)} 💎</b></div>
+        <div className={ui.stat}><span>Withdrawn (diamonds)</span><b>{formatDiamonds(summary.total_withdrawn ?? 0)} 💎</b></div>
         <div className={ui.stat}><span>Spent on items</span><b>{formatDiamonds(summary.total_spent)} 💎</b></div>
         <div className={ui.stat}><span>Items (free · assigned · sold)</span><b>{count("free")} · {count("assigned")} · {count("sold")}</b></div>
       </div>
@@ -148,8 +190,13 @@ export default function ClanSavingsPage() {
 
       <div className={ui.card}>
         <div className={ui.cardHeader}>
-          <h2 className={ui.sectionTitle}>{tab === "savings" ? "Saving records" : "Items bought from savings"}</h2>
+          <h2 className={ui.sectionTitle}>{tab === "savings" ? "Statement (deposits & diamond withdrawals)" : "Items bought from savings"}</h2>
           <div className={styles.filters}>
+            {tab === "savings" && (
+              <select className={`${ui.select} ${ui.inputSm}`} style={{ width: "auto" }} value={movement} onChange={(e) => setMovement(e.target.value)} aria-label="Filter by movement">
+                {MOVEMENT_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+              </select>
+            )}
             {tab === "items" && (
               <select className={`${ui.select} ${ui.inputSm}`} style={{ width: "auto" }} value={itemStatus} onChange={(e) => setItemStatus(e.target.value)} aria-label="Filter by status">
                 {ITEM_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -164,7 +211,7 @@ export default function ClanSavingsPage() {
         {loading ? (
           <p className={ui.muted}>Loading…</p>
         ) : tab === "savings" ? (
-          visibleSavings.length === 0 ? (
+          visibleStatement.length === 0 ? (
             <p className={ui.muted}>No savings found.</p>
           ) : (
             <div className={ui.tableWrapper}>
@@ -172,31 +219,61 @@ export default function ClanSavingsPage() {
                 <thead>
                   <tr>
                     <th>Date</th>
-                    <th>Member</th>
-                    <th className={ui.num}>Amount</th>
+                    <th>Description</th>
                     <th>Taxes</th>
-                    <th className={ui.num}>Added to savings</th>
+                    <th className={ui.num}>Credit</th>
+                    <th className={ui.num}>Debit</th>
+                    <th className={ui.num}>Balance</th>
                     <th>Notes</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleSavings.map((s) => (
-                    <tr key={s.id}>
-                      <td>{formatShortDate(s.saving_date)}</td>
-                      <td><b>{s.member.ign}</b></td>
-                      <td className={ui.num}>{formatDiamonds(s.amount)}</td>
-                      <td>{s.taxes.length ? s.taxes.map((t) => `${t.name} ${t.percent}%`).join(" · ") : "–"}</td>
-                      <td className={ui.num}><b>{formatDiamonds(s.after_tax)}</b></td>
-                      <td>{s.note ?? ""}</td>
-                      <td>
-                        <div className={styles.rowActions}>
-                          <button className={`${ui.btnGhost} ${ui.btnSm}`} onClick={() => setModal({ type: "saving", saving: s })}>Edit</button>
-                          <button className={`${ui.btnDanger} ${ui.btnSm}`} onClick={() => setModal({ type: "deleteSaving", saving: s })}>Delete</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {visibleStatement.map((row) => {
+                    const r = row.record;
+                    const taxText = r.taxes.length ? r.taxes.map((t) => `${t.name} ${t.percent}%`).join(" · ") : "–";
+                    return row.kind === "credit" ? (
+                      <tr key={row.key}>
+                        <td>{formatShortDate(r.saving_date)}</td>
+                        <td>
+                          Deposit · <b>{r.member.ign}</b>
+                          {r.tax_total > 0 && <div className={ui.muted} style={{ fontSize: 12 }}>{formatDiamonds(r.amount)} before tax</div>}
+                        </td>
+                        <td>{taxText}</td>
+                        <td className={`${ui.num} ${styles.credit}`}><b>+{formatDiamonds(row.credit)}</b></td>
+                        <td className={ui.num} />
+                        <td className={ui.num}>{formatDiamonds(row.balance)}</td>
+                        <td>{r.note ?? ""}</td>
+                        <td>
+                          <div className={styles.rowActions}>
+                            <button className={`${ui.btnGhost} ${ui.btnSm}`} onClick={() => setModal({ type: "saving", saving: r })}>Edit</button>
+                            <button className={`${ui.btnDanger} ${ui.btnSm}`} onClick={() => setModal({ type: "deleteSaving", saving: r })}>Delete</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      <tr key={row.key}>
+                        <td>{formatShortDate(r.withdrawal_date)}</td>
+                        <td>
+                          Withdrawal{r.created_by ? <span className={ui.muted}> · by {r.created_by}</span> : null}
+                          {r.tax_total > 0 && <div className={ui.muted} style={{ fontSize: 12 }}>{formatDiamonds(r.after_tax)} received after tax</div>}
+                        </td>
+                        <td>{taxText}</td>
+                        <td className={ui.num} />
+                        <td className={`${ui.num} ${styles.debit}`}><b>−{formatDiamonds(row.debit)}</b></td>
+                        <td className={ui.num}>{formatDiamonds(row.balance)}</td>
+                        <td>{r.note}</td>
+                        <td>
+                          {isSuperAdmin && (
+                            <div className={styles.rowActions}>
+                              <button className={`${ui.btnGhost} ${ui.btnSm}`} onClick={() => setModal({ type: "withdrawal", withdrawal: r })}>Edit</button>
+                              <button className={`${ui.btnDanger} ${ui.btnSm}`} onClick={() => setModal({ type: "deleteWithdrawal", withdrawal: r })}>Delete</button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -255,16 +332,20 @@ export default function ClanSavingsPage() {
       </div>
 
       <p className={ui.hint}>
-        Balance = all saving records (after the ticked taxes) − the cost of items. Selling an item only changes its status; the diamonds are not returned to the balance. Removing an item undoes the purchase and returns its cost.
+        Balance available = all saving records (after the ticked taxes) − diamond withdrawals − the cost of items. The statement&apos;s Balance column only counts deposits and diamond withdrawals; item purchases are listed in the Items tab. Only a superadmin can withdraw diamonds. Selling an item only changes its status; the diamonds are not returned to the balance. Removing an item undoes the purchase and returns its cost.
       </p>
 
       {modal?.type === "saving" && <SavingFormModal saving={modal.saving} clan={clan} members={clanMembers} taxes={taxes} onClose={() => setModal(null)} onSaved={saved} />}
+      {modal?.type === "withdrawal" && <WithdrawalFormModal withdrawal={modal.withdrawal} clan={clan} taxes={taxes} balance={summary.balance} onClose={() => setModal(null)} onSaved={saved} />}
       {modal?.type === "item" && <ItemFormModal item={modal.item} clan={clan} members={clanMembers} balance={summary.balance} onClose={() => setModal(null)} onSaved={saved} />}
       {modal?.type === "assign" && <AssignModal item={modal.item} members={clanMembers} onClose={() => setModal(null)} onSaved={saved} />}
       {(modal?.type === "release" || modal?.type === "sell") && <ItemActionModal item={modal.item} action={modal.type} onClose={() => setModal(null)} onSaved={saved} />}
       {modal?.type === "history" && <HistoryModal item={modal.item} onClose={() => setModal(null)} />}
       {modal?.type === "deleteSaving" && (
         <ConfirmModal title="Delete this saving?" message={`${formatDiamonds(modal.saving.after_tax)} saved by ${modal.saving.member.ign} is removed from the balance.`} confirmLabel="Delete" danger busy={busy} onConfirm={runDelete} onClose={() => setModal(null)} />
+      )}
+      {modal?.type === "deleteWithdrawal" && (
+        <ConfirmModal title="Delete this withdrawal?" message={`${formatDiamonds(modal.withdrawal.amount)} withdrawn for "${modal.withdrawal.note}" goes back to the balance.`} confirmLabel="Delete" danger busy={busy} onConfirm={runDelete} onClose={() => setModal(null)} />
       )}
       {modal?.type === "deleteItem" && (
         <ConfirmModal title="Remove this item?" message={`"${modal.item.name}" is removed and its cost of ${formatDiamonds(modal.item.cost)} goes back to the balance. Use Sell instead if the item was sold.`} confirmLabel="Remove" danger busy={busy} onConfirm={runDelete} onClose={() => setModal(null)} />
