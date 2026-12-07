@@ -82,9 +82,14 @@ export default function AttendancesPage() {
           <h1 className={ui.title}>Attendances</h1>
           <p className={ui.subtitle}>Weekly boss and event attendance per clan</p>
         </div>
-        <button className={ui.btnPrimary} onClick={() => setShowNew(true)}>
-          + New
-        </button>
+        <div className={ui.actions}>
+          <Link href="/attendance/attendances/score" className={ui.btnGhost} style={{ textDecoration: "none" }}>
+            Total Score
+          </Link>
+          <button className={ui.btnPrimary} onClick={() => setShowNew(true)}>
+            + New
+          </button>
+        </div>
       </div>
 
       <div className={ui.card}>
