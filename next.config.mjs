@@ -3,9 +3,8 @@
 // revalidating) instead of "immutable".
 const STATIC_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
 
-// The /alt-server pages are kept in the code but currently closed: visitors are sent to /forbidden-page.
-// Set to false to open them again.
-const ALT_SERVER_CLOSED = true;
+// The /alt-server pages are open. Set ALT_SERVER_CLOSED to true to close them again (visitors are then sent to /forbidden-page).
+const ALT_SERVER_CLOSED = false;
 
 const nextConfig = {
   /* config options here */
