@@ -16,6 +16,10 @@ const EMPTY_INFO_FORM = {
   discord_user_id: "",
 };
 
+const STATUS_FILTER_ACTIVE = "active";
+const STATUS_FILTER_INACTIVE = "inactive";
+const STATUS_FILTER_ALL = "all";
+
 const DISCORD_FILTER_ALL = "all";
 const DISCORD_FILTER_NONE = "none";
 const DISCORD_FILTER_LINKED = "linked";
@@ -89,8 +93,16 @@ export default function MembersPage() {
   const [discordFilter, setDiscordFilter] = useState(DISCORD_FILTER_ALL);
   const [discordStatus, setDiscordStatus] = useState({});
   const [discordChecking, setDiscordChecking] = useState(false);
+  const [statusFilter, setStatusFilter] = useState(STATUS_FILTER_ACTIVE);
+  const [recoverId, setRecoverId] = useState(null);
+  const [notice, setNotice] = useState("");
+
+  const isInactive = (m) => m.user_status === "inactive";
+  const inactiveCount = members.filter(isInactive).length;
 
   const filteredMembers = members.filter((m) => {
+    if (statusFilter === STATUS_FILTER_ACTIVE && isInactive(m)) return false;
+    if (statusFilter === STATUS_FILTER_INACTIVE && !isInactive(m)) return false;
     if (discordFilter === DISCORD_FILTER_NONE && m.discord_user_id) return false;
     if (discordFilter === DISCORD_FILTER_LINKED && !m.discord_user_id) return false;
     if (discordFilter === DISCORD_FILTER_MISSING && discordStatus[m.id] !== "not_in_server") return false;
@@ -111,7 +123,7 @@ export default function MembersPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_BASE}/api/members`, { headers: getHeaders() });
+      const res = await fetch(`${API_BASE}/api/members?include_inactive=1`, { headers: getHeaders() });
       const data = await res.json();
       if (res.ok) setMembers(data);
       else setError(data.message || "Failed to load members.");
@@ -289,6 +301,30 @@ export default function MembersPage() {
     }
   }
 
+  // Soft-deleted (deactivated) member comes back: same account, so they log in instead of registering again.
+  async function handleRecover(member) {
+    setRecoverId(member.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch(`${API_BASE}/api/members/${member.id}/reactivate`, {
+        method: "POST",
+        headers: getHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setNotice(`${member.ign} recovered. They can log in with their old account (or Discord login).`);
+        await fetchMembers();
+      } else {
+        setError(data.message || "Failed to recover account.");
+      }
+    } catch {
+      setError("Connection error. Please try again.");
+    } finally {
+      setRecoverId(null);
+    }
+  }
+
   async function handleDelete(id) {
     setDeleteLoading(true);
     try {
@@ -325,16 +361,27 @@ export default function MembersPage() {
       </div>
 
       {error && <p className={styles.errorText}>{error}</p>}
+      {notice && <p className={styles.noticeText}>{notice}</p>}
 
       <div className={styles.card}>
         <div className={styles.cardHeader}>
           <h2 className={styles.sectionTitle}>All Members</h2>
           <div className={styles.filter}>
-            {(clanFilter !== CLAN_FILTER_ALL || discordFilter !== DISCORD_FILTER_ALL) && (
+            {(clanFilter !== CLAN_FILTER_ALL || discordFilter !== DISCORD_FILTER_ALL || statusFilter !== STATUS_FILTER_ACTIVE) && (
               <span className={styles.filterCount}>
                 Showing {filteredMembers.length} of {members.length}
               </span>
             )}
+            <select
+              className={styles.filterSelect}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by account status"
+            >
+              <option value={STATUS_FILTER_ACTIVE}>Active</option>
+              <option value={STATUS_FILTER_INACTIVE}>Inactive ({inactiveCount})</option>
+              <option value={STATUS_FILTER_ALL}>Active + inactive</option>
+            </select>
             <button
               type="button"
               className={styles.btnGhost}
@@ -397,6 +444,7 @@ export default function MembersPage() {
                       <Link href={`/attendance/members/${encodeURIComponent(m.ign)}`} className={styles.ignLink}>
                         {m.ign}
                       </Link>
+                      {isInactive(m) && <span className={styles.badgeMuted} title="Account deactivated (soft deleted)">inactive</span>}
                     </td>
                     <td>{m.real_ign || <span className={styles.muted}>—</span>}</td>
                     <td>{m.clan_name}</td>
@@ -426,7 +474,21 @@ export default function MembersPage() {
                     <td>{m.stats?.class ?? "—"}</td>
                     <td>
                       <div className={styles.actions}>
-                        {confirmDeleteId === m.id ? (
+                        {isInactive(m) ? (
+                          <>
+                            <button
+                              className={styles.btnEdit}
+                              onClick={() => handleRecover(m)}
+                              disabled={recoverId === m.id}
+                              title="Reactivate this member's old account so they can log in again"
+                            >
+                              {recoverId === m.id ? "…" : "Recover"}
+                            </button>
+                            <button className={styles.btnEdit} onClick={() => openEdit(m)}>
+                              Edit
+                            </button>
+                          </>
+                        ) : confirmDeleteId === m.id ? (
                           <>
                             <span className={styles.confirmText}>Delete?</span>
                             <button
