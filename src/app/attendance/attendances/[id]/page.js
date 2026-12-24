@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { apiFetch } from "@/lib/attendanceApi";
 import { colorForAdmin, getCurrentAdmin, readableTextColor } from "@/lib/adminColors";
+import { useAdminProfile } from "@/lib/adminProfile";
 import { computeStandings } from "@/lib/attendanceStandings";
 import { distributeSalary, formatDiamonds } from "@/lib/money";
 import { getGearScore } from "@/lib/gearScore";
@@ -58,6 +59,8 @@ export default function AttendanceDetailPage() {
   const pointerTypeRef = useRef("mouse");
   // Colors optimistic ticks and locks other admins' ticks; the server records and enforces who really ticked.
   const [currentAdmin] = useState(() => getCurrentAdmin());
+  // The JWT carries no role, so a superadmin is known once /api/auth/me loads (the server enforces it either way).
+  const isSuperAdmin = useAdminProfile()?.role === "superadmin";
   // Short message shown when another admin's tick was left in place.
   const [notice, setNotice] = useState("");
 
@@ -144,8 +147,8 @@ export default function AttendanceDetailPage() {
     return null;
   };
 
-  // A tick made by another admin cannot be removed by this one (ticks without an owner are free).
-  const isForeignTicker = (adminId) => adminId != null && adminId !== currentAdmin?.id;
+  // A tick made by another admin cannot be removed by this one (ticks without an owner are free). Superadmins can remove any.
+  const isForeignTicker = (adminId) => !isSuperAdmin && adminId != null && adminId !== currentAdmin?.id;
 
   // Tells the admin that these { entryId, memberId } ticks stay because other admins own them.
   const noticeKept = (cells) => {
